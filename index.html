@@ -1,0 +1,566 @@
+<!DOCTYPE html>
+<html lang="az">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>Virtual Sərgi Zalı</title>
+<link rel="icon" href="data:,">
+<style>
+:root{--ink:#e9e6df;--slate:rgba(30,32,36,.74);--line:rgba(255,255,255,.14);--brass:#c9a96e}
+*{box-sizing:border-box}
+html,body{margin:0;height:100%;overflow:hidden;background:#161618;color:var(--ink);touch-action:none;
+  font-family:system-ui,-apple-system,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif;-webkit-user-select:none;user-select:none}
+canvas{display:block;outline:none}
+.glass{background:var(--slate);backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px);border:1px solid var(--line)}
+#toolbar{position:fixed;top:14px;right:14px;z-index:5;display:flex;gap:8px;padding:8px;border-radius:12px;flex-wrap:wrap;justify-content:flex-end;max-width:calc(100vw - 28px)}
+.tb{font:inherit;font-size:13px;color:var(--ink);background:rgba(255,255,255,.06);border:1px solid var(--line);border-radius:8px;padding:8px 12px;cursor:pointer}
+.tb:hover{background:rgba(255,255,255,.14)}
+#hint{position:fixed;left:16px;bottom:14px;z-index:4;font-size:12px;opacity:.7;pointer-events:none}
+#card{position:fixed;left:50%;bottom:22px;z-index:6;width:min(560px,calc(100vw - 28px));padding:16px 48px 16px 18px;border-radius:14px;
+  transform:translate(-50%,150%);opacity:0;transition:transform .45s cubic-bezier(.2,.8,.2,1),opacity .35s;border-left:3px solid var(--brass)}
+#card.open{transform:translate(-50%,0);opacity:1}
+#ctitle{margin:0 0 6px;font-size:18px;font-weight:600}
+#cdesc{margin:0;font-size:14px;line-height:1.5;opacity:.88}
+#cclose{position:absolute;top:8px;right:8px;width:32px;height:32px;border-radius:8px;border:0;background:transparent;color:var(--ink);font-size:20px;cursor:pointer}
+#cclose:hover{background:rgba(255,255,255,.12)}
+.screen{position:fixed;inset:0;z-index:20;display:flex;align-items:center;justify-content:center;text-align:center;background:rgba(18,18,20,.82);backdrop-filter:blur(6px);-webkit-backdrop-filter:blur(6px)}
+#start{z-index:10;cursor:pointer;background:rgba(18,18,20,.45);display:none}
+.panel{padding:26px 34px;border-radius:16px;font-size:18px}
+.panel small{display:block;margin-top:8px;font-size:13px;opacity:.65}
+#joy{position:fixed;left:22px;bottom:26px;width:116px;height:116px;border-radius:50%;z-index:7;display:none;touch-action:none}
+#knob{position:absolute;left:34px;top:34px;width:48px;height:48px;border-radius:50%;background:rgba(255,255,255,.28);border:1px solid var(--line)}
+#toast{position:fixed;top:70px;left:50%;transform:translateX(-50%);z-index:30;padding:10px 16px;border-radius:10px;font-size:14px;display:none}
+body.touch #joy{display:block}
+body.touch #hint{display:none}
+body.touch #card{bottom:160px}
+</style>
+<script type="importmap">
+{"imports":{
+ "three":"https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
+ "three/addons/":"https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"}}
+</script>
+</head>
+<body>
+<div id="toolbar" class="glass">
+  <button class="tb" id="btnModel">Model yüklə (.glb/.gltf)</button>
+  <button class="tb" id="btnReset">Mövqeyi sıfırla</button>
+  <input type="file" id="file" accept=".glb,.gltf" hidden>
+</div>
+<div id="hint">WASD – hərəkət, Siçan – baxış, Klik – baxmaq, Esc – çıxış</div>
+<div id="card" class="glass"><h2 id="ctitle"></h2><p id="cdesc"></p><button id="cclose" aria-label="Bağla">×</button></div>
+<div id="joy" class="glass"><div id="knob"></div></div>
+<div id="toast" class="glass"></div>
+<div id="start" class="screen"><div class="panel glass"><span id="startTxt">Başlamaq üçün klikləyin</span><small>Esc – kursoru buraxmaq</small></div></div>
+<div id="loading" class="screen"><div class="panel glass">Zal hazırlanır…<small>Teksturalar yaradılır</small></div></div>
+
+<script type="module">
+/* =====================================================================
+   1. SETUP — renderer, scene, camera, dolly, environment
+   ===================================================================== */
+import * as THREE from 'three';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+
+const $ = id => document.getElementById(id);
+const IS_TOUCH = matchMedia('(pointer:coarse)').matches;
+if (IS_TOUCH) { document.body.classList.add('touch'); $('startTxt').textContent = 'Başlamaq üçün toxunun'; }
+
+const HALF = 23, CEIL = 7.5, EYE = 1.7, START = new THREE.Vector3(0, 0, 20.5), ENV_I = 0.3;
+const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
+
+const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.setSize(innerWidth, innerHeight);
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 0.95;
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+renderer.shadowMap.autoUpdate = false;           // static scene: render shadows once (cheap in XR too)
+renderer.xr.enabled = true;
+renderer.xr.setReferenceSpaceType('local-floor');
+document.body.appendChild(renderer.domElement);
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x1b1b1d);
+const camera = new THREE.PerspectiveCamera(70, innerWidth / innerHeight, 0.05, 120);
+const dolly = new THREE.Group();                 // XR camera can't be moved directly: move the dolly
+dolly.add(camera); scene.add(dolly);
+camera.position.set(0, EYE, 0);
+
+// Interior reflections for metal and glass, kept at low intensity
+const pmrem = new THREE.PMREMGenerator(renderer);
+scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+
+/* =====================================================================
+   2. TEXTURES — all procedural, drawn on <canvas>
+   ===================================================================== */
+function rng(s) { return () => { s |= 0; s = s + 0x6D2B79F5 | 0; let t = Math.imul(s ^ s >>> 15, 1 | s);
+  t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; }; }
+
+function canvasTex(size, draw, repeat, srgb = true) {
+  const c = document.createElement('canvas'); c.width = c.height = size;
+  draw(c.getContext('2d'), size, size);
+  const t = new THREE.CanvasTexture(c);
+  t.wrapS = t.wrapT = THREE.RepeatWrapping;
+  if (repeat) t.repeat.set(repeat[0], repeat[1]);
+  t.colorSpace = srgb ? THREE.SRGBColorSpace : THREE.NoColorSpace;
+  t.anisotropy = 8;
+  return t;
+}
+
+// Stone floor: 4x4 tiles per canvas, tint variation, grout; bump = same layout in greyscale
+const drawFloor = bump => (g, w) => {
+  const r = rng(bump ? 11 : 5), n = 4, ts = w / n;
+  for (let i = 0; i < n; i++) for (let j = 0; j < n; j++) {
+    if (bump) { const v = 205 + r() * 18; g.fillStyle = `rgb(${v},${v},${v})`; }
+    else { const l = 174 + r() * 28; g.fillStyle = `rgb(${l + 6},${l + 2},${l - 9})`; }
+    g.fillRect(i * ts, j * ts, ts, ts);
+    for (let k = 0; k < 600; k++) { g.fillStyle = `rgba(${r() > .5 ? '255,255,255' : '0,0,0'},${r() * .06})`;
+      g.fillRect(i * ts + r() * ts, j * ts + r() * ts, 2, 2); }
+  }
+  g.strokeStyle = bump ? '#202020' : '#8d8981'; g.lineWidth = 5;
+  for (let i = 0; i <= n; i++) { g.beginPath(); g.moveTo(i * ts, 0); g.lineTo(i * ts, w); g.moveTo(0, i * ts); g.lineTo(w, i * ts); g.stroke(); }
+};
+const drawPlaster = (g, w) => { const r = rng(2); g.fillStyle = '#ebe7df'; g.fillRect(0, 0, w, w);
+  for (let i = 0; i < 9000; i++) { g.fillStyle = r() > .5 ? `rgba(0,0,0,${r() * .04})` : `rgba(255,255,255,${r() * .05})`; g.fillRect(r() * w, r() * w, 2, 2); } };
+const drawWood = (g, w) => { const r = rng(9); g.fillStyle = '#a77b4c'; g.fillRect(0, 0, w, w);
+  for (let x = 0; x < w; x += 2) { const a = Math.sin(x * .09) * .5 + Math.sin(x * .023) * .5;
+    g.fillStyle = `rgba(${70 + a * 30},${40 + a * 20},20,${.08 + r() * .14})`; g.fillRect(x, 0, 2, w); } };
+const drawMarble = (g, w) => { const r = rng(4); g.fillStyle = '#ebe8e1'; g.fillRect(0, 0, w, w);
+  for (let i = 0; i < 12; i++) { g.strokeStyle = `rgba(90,95,105,${.08 + r() * .18})`; g.lineWidth = .5 + r() * 2; g.beginPath();
+    g.moveTo(r() * w, 0); g.bezierCurveTo(r() * w, w * .3, r() * w, w * .6, r() * w, w); g.stroke(); } };
+const drawDark = (g, w) => { const r = rng(6); g.fillStyle = '#615f5b'; g.fillRect(0, 0, w, w);
+  for (let i = 0; i < 7000; i++) { g.fillStyle = `rgba(${r() > .5 ? '255,255,255' : '0,0,0'},${r() * .07})`; g.fillRect(r() * w, r() * w, 2, 2); } };
+const drawBrush = (g, w) => { const r = rng(8); for (let y = 0; y < w; y++) { const v = 215 + r() * 40; g.fillStyle = `rgb(${v},${v},${v})`; g.fillRect(0, y, w, 1); } };
+
+// Wall artwork posters (muted museum palettes, four compositions)
+const PALETTES = [['#e8dcc8','#b9a98f','#6e7f86','#3c4a52'],['#efe6dc','#a63d2f','#2f3a40','#d6b36a'],['#dfe8ea','#7ea0ad','#33566a','#f0f3f2'],
+  ['#e9dfd0','#8b6f4e','#c28f5c','#40362e'],['#efe5cf','#b5651d','#7a4a2a','#4d5b3c'],['#e4e9ee','#4a6fa5','#1f3a5f','#c8d3df'],
+  ['#e7dccb','#8c7355','#5d4a38','#b69b78'],['#f0dfcf','#d1805a','#7b4b5f','#3a3a4a']];
+function posterTex(i) {
+  const c = document.createElement('canvas'); c.width = 768; c.height = 512; const g = c.getContext('2d'), p = PALETTES[i], r = rng(100 + i), W = 768, H = 512;
+  g.fillStyle = p[0]; g.fillRect(0, 0, W, H);
+  const s = i % 4;
+  if (s === 0) for (let k = 0; k < 6; k++) { const y = k * H / 6, gr = g.createLinearGradient(0, y, W, y + 80); gr.addColorStop(0, p[1 + k % 3]); gr.addColorStop(1, p[0]); g.fillStyle = gr; g.fillRect(0, y + r() * 20, W, 40 + r() * 50); }
+  else if (s === 1) { g.fillStyle = p[1]; g.beginPath(); g.arc(W * .38, H * .46, 150, 0, 7); g.fill(); g.fillStyle = p[2]; g.fillRect(W * .55, H * .15, 190, 300); g.fillStyle = p[3]; g.fillRect(40, H * .78, W - 80, 14); }
+  else if (s === 2) for (let k = 0; k < 14; k++) { g.strokeStyle = p[1 + k % 3]; g.lineWidth = 6 + r() * 8; g.beginPath(); for (let x = 0; x <= W; x += 16) g.lineTo(x, 60 + k * 28 + Math.sin(x * .02 + k) * 24); g.stroke(); }
+  else for (let k = 0; k < 16; k++) { const w = 30 + r() * 70, h = 80 + r() * 260; g.fillStyle = p[1 + k % 3]; g.fillRect(k * 46 + 10, H - h - 30, w, h); }
+  for (let k = 0; k < 2500; k++) { g.fillStyle = `rgba(0,0,0,${r() * .04})`; g.fillRect(r() * W, r() * H, 2, 2); }   // paper grain
+  const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 8; return t;
+}
+
+/* =====================================================================
+   3. MATERIALS
+   ===================================================================== */
+const std = o => new THREE.MeshStandardMaterial({ envMapIntensity: ENV_I, ...o });
+const brushTex = canvasTex(256, drawBrush, [2, 2], false);
+const woodTex = canvasTex(512, drawWood, [1, 1]);
+const marbleTex = canvasTex(512, drawMarble, [1, 1]);
+const M = {
+  floor: std({ roughness: .42, bumpScale: 1.2 }),
+  plaster: std({ roughness: .9, color: 0xffffff }),
+  skirt: std({ color: 0xd8d2c6, roughness: .6 }),
+  gap: std({ color: 0x18181a, roughness: 1 }),
+  ceiling: std({ color: 0x3a3a3d, roughness: .95 }),
+  beam: std({ color: 0x2c2c2f, roughness: .8 }),
+  rail: std({ color: 0x1d1d20, roughness: .5, metalness: .6 }),
+  marble: std({ map: marbleTex, roughness: .28 }),
+  stone: std({ map: canvasTex(512, drawDark, [1, 1]), roughness: .75 }),
+  oak: std({ map: woodTex, roughness: .55 }),
+  metal: std({ color: 0xb9bbbd, metalness: .92, roughness: .45, roughnessMap: brushTex, envMapIntensity: .7 }),
+  brass: std({ color: 0xb08d57, metalness: .9, roughness: .4, roughnessMap: brushTex, envMapIntensity: .7 }),
+  ceramic: new THREE.MeshPhysicalMaterial({ color: 0xf1efe9, roughness: .25, clearcoat: .3, clearcoatRoughness: .3, envMapIntensity: ENV_I, side: THREE.DoubleSide }),
+  frameWood: std({ map: woodTex, color: 0x6b4a2e, roughness: .5 }),
+  frameMetal: std({ color: 0x2b2b2e, metalness: .85, roughness: .4 }),
+  mat: std({ color: 0xf3efe6, roughness: .95 }),
+  glass: new THREE.MeshPhysicalMaterial({ color: 0xffffff, transparent: true, opacity: .1, roughness: 0, metalness: 0, envMapIntensity: 1, depthWrite: false }),
+  skylight: new THREE.MeshBasicMaterial({ color: 0xdfe7ee })
+};
+
+/* =====================================================================
+   4. ROOM — floor, walls, skirting, ceiling, beams, rails, columns, skylight
+   ===================================================================== */
+const colliders = [];                                   // circles {x,z,r}
+const box = (w, h, d, mat, x, y, z, parent = scene, shadow = false) => {
+  const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat); m.position.set(x, y, z);
+  m.castShadow = shadow; m.receiveShadow = true; parent.add(m); return m; };
+
+let floorMesh;
+function buildRoom() {
+  const tile = 46 / 3.2;
+  M.floor.map = canvasTex(1024, drawFloor(false), [tile, tile]);
+  M.floor.bumpMap = canvasTex(1024, drawFloor(true), [tile, tile], false);
+  M.plaster.map = canvasTex(512, drawPlaster, [8, 2]);
+
+  floorMesh = new THREE.Mesh(new THREE.PlaneGeometry(46, 46), M.floor);
+  floorMesh.rotation.x = -Math.PI / 2; floorMesh.receiveShadow = true; scene.add(floorMesh);
+
+  // Walls: group local +z points into the hall
+  [[0, -HALF, 0], [0, HALF, Math.PI], [-HALF, 0, Math.PI / 2], [HALF, 0, -Math.PI / 2]].forEach(([x, z, ry], i) => {
+    const g = new THREE.Group(); g.position.set(x, 0, z); g.rotation.y = ry; scene.add(g);
+    const w = new THREE.Mesh(new THREE.PlaneGeometry(46, CEIL), M.plaster); w.position.y = CEIL / 2; w.receiveShadow = true; g.add(w);
+    box(46, .18, .04, M.skirt, 0, .12, .02, g);          // skirting board
+    box(46, .03, .01, M.gap, 0, .015, .005, g);          // slim shadow gap at the base
+    if (i === 0 || i === 1) for (const s of [-14, 14]) box(2.4, 3.6, .06, M.skirt, s, 1.9, .03, g);   // shallow wall niches (panels)
+  });
+
+  // Ceiling and structural beams
+  const c = new THREE.Mesh(new THREE.PlaneGeometry(46, 46), M.ceiling); c.rotation.x = Math.PI / 2; c.position.y = CEIL; scene.add(c);
+  for (let i = 1; i <= 6; i++) { const p = -HALF + i * 46 / 7;
+    box(46, .5, .35, M.beam, 0, CEIL - .25, p); box(.35, .5, 46, M.beam, p, CEIL - .25, 0); }
+  for (const p of [-17, -9, 9, 17]) { box(.08, .06, 40, M.rail, p, CEIL - .55, 0); box(40, .06, .08, M.rail, 0, CEIL - .55, p); }  // track-light rails
+
+  // Skylight panel with soft daylight (flat, no glow)
+  const sky = new THREE.Mesh(new THREE.PlaneGeometry(5.4, 5.4), M.skylight); sky.rotation.x = Math.PI / 2; sky.position.y = CEIL - .01; scene.add(sky);
+  for (const s of [-1, 1]) { box(5.6, .12, .12, M.rail, 0, CEIL - .06, s * 2.75); box(.12, .12, 5.6, M.rail, s * 2.75, CEIL - .06, 0); }
+
+  // Columns
+  for (const sx of [-16, 16]) for (const sz of [-16, 16]) {
+    const col = new THREE.Mesh(new THREE.CylinderGeometry(.45, .47, CEIL, 32), M.marble); col.position.set(sx, CEIL / 2, sz); col.castShadow = col.receiveShadow = true; scene.add(col);
+    box(1.1, .25, 1.1, M.marble, sx, .125, sz, scene, true); box(1.1, .25, 1.1, M.marble, sx, CEIL - .125, sz);
+    colliders.push({ x: sx, z: sz, r: .5 });
+  }
+}
+
+/* =====================================================================
+   5. EXHIBITS — pedestals, procedural objects, framed artworks, showcase
+   ===================================================================== */
+const exhibits = [], pickables = [];
+const lathe = pts => new THREE.LatheGeometry(pts.map(p => new THREE.Vector2(p[0], p[1])), 48);
+const mesh = (geo, mat) => { const m = new THREE.Mesh(geo, mat); m.castShadow = m.receiveShadow = true; return m; };
+const OBJ = {   // each builder returns a Group with its origin at the base
+  vase: () => { const g = new THREE.Group(); g.add(mesh(lathe([[.001,0],[.14,0],[.18,.05],[.24,.2],[.25,.38],[.18,.58],[.09,.68],[.1,.76],[.13,.8]]), M.ceramic)); return g; },
+  bowl: () => { const g = new THREE.Group(); g.add(mesh(lathe([[.001,0],[.14,0],[.3,.08],[.38,.18],[.37,.19],[.29,.12],[.12,.05],[.001,.05]]), M.ceramic)); return g; },
+  knot: () => { const g = new THREE.Group(), m = mesh(new THREE.TorusKnotGeometry(.28, .08, 160, 16), M.brass); m.position.y = .5; g.add(m); return g; },
+  icosa: () => { const g = new THREE.Group(), m = mesh(new THREE.IcosahedronGeometry(.38, 1), M.marble); m.material = M.marble.clone(); m.material.flatShading = true; m.position.y = .42; m.rotation.set(.5, .3, 0); g.add(m); return g; },
+  rings: () => { const g = new THREE.Group(); for (let i = 0; i < 3; i++) { const m = mesh(new THREE.TorusGeometry(.3 - i * .04, .025, 16, 64), M.metal); m.position.y = .4; m.rotation.set(i * 1.05, i * .6, 0); g.add(m); } return g; },
+  balance: () => { const g = new THREE.Group(), c = mesh(new THREE.ConeGeometry(.22, .5, 40), M.stone), s = mesh(new THREE.SphereGeometry(.25, 40, 24), M.marble); c.position.y = .25; s.position.y = .75; g.add(c, s); return g; },
+  twist: () => { const g = new THREE.Group(); for (let i = 0; i < 8; i++) { const m = mesh(new THREE.BoxGeometry(.5, .1, .22), M.oak); m.position.y = .06 + i * .1; m.rotation.y = i * .32; g.add(m); } return g; },
+  stack: () => { const g = new THREE.Group(); [[.5,.25,.5,0,0],[.38,.22,.38,.4,.07],[.26,.2,.26,-.3,.12]].forEach(([w,h,d,r,o],i) => { const m = mesh(new THREE.BoxGeometry(w, h, d), M.marble); m.position.set(o * .3, .12 + [0,.25,.46][i], 0); m.rotation.y = r; g.add(m); }); return g; }
+};
+
+function pedestal(kind, x, z, h = 1) {
+  const g = new THREE.Group(); g.position.set(x, 0, z); scene.add(g);
+  if (kind === 'metal') { const b = mesh(new THREE.CylinderGeometry(.45, .5, h, 40), M.metal); b.position.y = h / 2; g.add(b); const t = mesh(new THREE.CylinderGeometry(.52, .52, .05, 40), M.metal); t.position.y = h; g.add(t); }
+  else { const m = kind === 'wood' ? M.oak : M.marble; box(.86, h, .86, m, 0, h / 2, 0, g, true); box(.96, .05, .96, m, 0, h, 0, g, true); }
+  g.traverse(o => { if (o.isMesh) pickables.push(o); });
+  colliders.push({ x, z, r: .62 });
+  return g;
+}
+
+function addExhibit(ex, lift, hit) {
+  ex.lift = lift; ex.s = 1; ex.target = 1; exhibits.push(ex);
+  hit.forEach(root => root.traverse(o => { if (o.isMesh) { o.userData.ex = ex; if (!pickables.includes(o)) pickables.push(o); else o.userData.ex = ex; } }));
+}
+
+const PED = [
+  ['stone','vase',1,'Şəfəq Vazası','Əl ilə formalaşdırılmış mat saxsı vaza. Zərif profili və krem rəngli şirli səthi ənənəvi dulusçuluq məktəbinə ehtiram bildirir.'],
+  ['metal','knot',1,'Düyün – Fırçalanmış Tunc','Üçölçülü riyazi düyünü xatırladan heykəl. Fırçalanmış tunc səthi işığı yumşaq şəkildə əks etdirir.'],
+  ['wood','stack',1,'Üst-üstə Daş Bloklar','Üç mərmər blok arasında tarazlıq axtarışı. Hər blok bir qədər fərqli bucaqda yerləşdirilib.'],
+  ['metal','icosa',1,'Kristal Mərmər','İyirmi üzlü həndəsi forma ağ mərmərdən yonulub. Üzlərin işığı müxtəlif qəbul etməsi forma oyununu yaradır.'],
+  ['stone','rings',1,'Üç Halqa','Bir-birinə keçən üç metal halqa hərəkətin və sükunətin eyni anda mümkünlüyünü təsvir edir.'],
+  ['wood','balance',1,'Tarazlıq','Konus üzərində dayanan kürə. Sadə formaların dəqiq nisbətlə yaratdığı gərginlik.'],
+  ['metal','twist',1,'Spiral Qalxış','Palıd bloklarından yığılmış spiral heykəl. Hər pillə əvvəlkindən bir qədər dönərək yuxarı qalxır.'],
+  ['stone','bowl',1,'Sakit Kasa','Geniş və dayaz keramika kasa. İçindəki yumşaq kölgə formanın dərinliyini vurğulayır.'],
+  ['wood','vase',1.35,'Qədim Küp','Böyük ölçülü küp qədim saxsı qablardan ilhamlanıb və zalın küncünə sakit bir ağırlıq gətirir.'],
+  ['stone','icosa',1.2,'Ay Parçası','Daş kimi sakit, lakin hər baxış bucağında dəyişən həndəsi heykəl.'],
+  ['metal','knot',1.3,'Sonsuzluq Düyünü','Başlanğıcı və sonu olmayan xətt. Tunc rəngi isti işıqda daha dərin görünür.'],
+  ['stone','rings',1.3,'Dalğa Halqaları','Üst-üstə düşən halqalar suyun səthində yayılan dalğaları xatırladır.']
+];
+const ART = [
+  ['Səhər Dumanı','Üfüqi rəng zolaqları şəhər üzərindəki səhər dumanını xatırladır.'],
+  ['Qırmızı Sahə','Böyük dairə və düzbucaqlı arasında sakit, lakin gərgin kompozisiya.'],
+  ['Xəzər Dalğaları','Dalğavari xətlər dənizin ritmini yumşaq çalarlarla ifadə edir.'],
+  ['Köhnə Şəhər','Müxtəlif hündürlükdəki blokların cərgəsi qədim şəhər siluetini xatırladır.'],
+  ['Geometrik Payız','Torpaq tonlarında üfüqi qatlar payızın sakit enerjisini verir.'],
+  ['Mavi Sükut','Soyuq mavi dairə və sütun arasında dayanmış sakitlik.'],
+  ['Torpaq Qatları','Qatlanmış torpaq rəngləri təbiətin yavaş dəyişimini göstərir.'],
+  ['Gün Batımı Xətti','Gün batımının isti tonları ilə tünd siluetlərin qarşılaşması.']
+];
+
+const spots = [];
+function addSpot(from, target, intensity, angle, shadow = false) {
+  const s = new THREE.SpotLight(0xffe6c8, intensity, 0, angle, .85, 2);
+  s.position.copy(from); s.target.position.copy(target); scene.add(s, s.target);
+  if (shadow) { s.castShadow = true; s.shadow.mapSize.set(1024, 1024); s.shadow.bias = -.0004; s.shadow.camera.near = 1; s.shadow.camera.far = 14; }
+  const h = new THREE.Mesh(new THREE.CylinderGeometry(.06, .08, .2, 16).rotateX(Math.PI / 2), M.rail);   // fixture housing
+  h.position.copy(from); h.lookAt(target); scene.add(h); spots.push(s);
+}
+
+let holder, placeholder, standTop = 1;
+function buildExhibits() {
+  // Ring of 8 pedestals + 4 outer ones
+  PED.forEach((d, i) => {
+    const a = i < 8 ? i * Math.PI / 4 : Math.PI / 4 + (i - 8) * Math.PI / 2, r = i < 8 ? 10 : 17;
+    const x = Math.sin(a) * r, z = Math.cos(a) * r, sc = d[2];
+    const ped = pedestal(d[0], x, z, 1);
+    const lift = new THREE.Group(); lift.position.set(x, 1.05, z); scene.add(lift);
+    const o = OBJ[d[1]](); o.scale.setScalar(sc); lift.add(o);
+    addExhibit({ title: d[3], desc: d[4], pos: new THREE.Vector3(x, 0, z), focusY: 1.6 }, lift, [lift, ped]);
+    addSpot(new THREE.Vector3(x + 1.2, 6.9, z + 1.2), new THREE.Vector3(x, 1.4, z), 110, .3);
+  });
+
+  // Central showcase stand (target for the loaded .glb)
+  const stand = new THREE.Group(); scene.add(stand);
+  box(2.1, .15, 2.1, M.stone, 0, .075, 0, stand, true); box(1.5, .85, 1.5, M.marble, 0, .575, 0, stand, true); box(1.62, .04, 1.62, M.brass, 0, 1.02, 0, stand, true);
+  stand.traverse(o => { if (o.isMesh) pickables.push(o); });
+  colliders.push({ x: 0, z: 0, r: 1.3 });
+  holder = new THREE.Group(); holder.position.set(0, standTop + .04, 0); scene.add(holder);
+  placeholder = OBJ.knot(); placeholder.scale.setScalar(1.5); holder.add(placeholder);
+  addExhibit({ title: 'Mərkəzi Sərgi Stendi', desc: 'Bu stend üçün öz 3D modelinizi (.glb/.gltf) yükləyə bilərsiniz. Model avtomatik olaraq 1,4 m ölçüsünə uyğunlaşdırılır.', pos: new THREE.Vector3(0, 0, 0), focusY: 1.8 }, holder, [holder, stand]);
+  addSpot(new THREE.Vector3(2, 7, 2), new THREE.Vector3(0, 1.5, 0), 190, .32, true);
+
+  // Framed wall artworks: 2 per wall
+  const walls = [{ n: [0,0,1], t: [1,0,0], c: [0,0,-HALF], r: 0 }, { n: [0,0,-1], t: [-1,0,0], c: [0,0,HALF], r: Math.PI },
+                 { n: [1,0,0], t: [0,0,1], c: [-HALF,0,0], r: Math.PI / 2 }, { n: [-1,0,0], t: [0,0,-1], c: [HALF,0,0], r: -Math.PI / 2 }];
+  let k = 0;
+  walls.forEach(w => [-8, 8].forEach(s => {
+    const n = new THREE.Vector3(...w.n), t = new THREE.Vector3(...w.t), c = new THREE.Vector3(...w.c);
+    const pos = c.clone().addScaledVector(n, .05).addScaledVector(t, s); pos.y = 2.3;
+    const g = new THREE.Group(); g.position.copy(pos); g.rotation.y = w.r; scene.add(g);
+    const W = 2.2, H = 1.5, m = .16, f = .09, ow = W + 2 * (m + f), oh = H + 2 * (m + f), fm = k % 2 ? M.frameMetal : M.frameWood;
+    box(ow, f, .09, fm, 0, oh / 2 - f / 2, .045, g); box(ow, f, .09, fm, 0, -oh / 2 + f / 2, .045, g);
+    box(f, oh - 2 * f, .09, fm, ow / 2 - f / 2, 0, .045, g); box(f, oh - 2 * f, .09, fm, -ow / 2 + f / 2, 0, .045, g);
+    const mat = new THREE.Mesh(new THREE.PlaneGeometry(ow - 2 * f, oh - 2 * f), M.mat); mat.position.z = .02; g.add(mat);
+    const tex = posterTex(k), art = new THREE.Mesh(new THREE.PlaneGeometry(W, H), std({ map: tex, roughness: .85 })); art.position.z = .025; g.add(art);
+    const glass = new THREE.Mesh(new THREE.PlaneGeometry(ow - 2 * f, oh - 2 * f), M.glass); glass.position.z = .06; g.add(glass);
+    addExhibit({ title: ART[k][0], desc: ART[k][1], pos: new THREE.Vector3(pos.x, 0, pos.z), focusY: 2.3 }, g, [g]);
+    addSpot(c.clone().addScaledVector(n, 3).setY(7), new THREE.Vector3(pos.x, 2.3, pos.z), 110, .3);
+    k++;
+  }));
+}
+
+/* =====================================================================
+   6. LIGHTS — soft ambient, warm sun, gallery spots (added in buildExhibits)
+   ===================================================================== */
+function buildLights() {
+  scene.add(new THREE.HemisphereLight(0xffffff, 0x8a8478, 1.0));
+  const sun = new THREE.DirectionalLight(0xffe9d2, 2.0);       // warm-neutral, ~4000 K feel
+  sun.position.set(10, 24, 8); sun.castShadow = true; sun.shadow.mapSize.set(2048, 2048);
+  Object.assign(sun.shadow.camera, { left: -26, right: 26, top: 26, bottom: -26, near: 1, far: 70 });
+  sun.shadow.bias = -.0003; sun.shadow.radius = 4; scene.add(sun);
+}
+
+/* =====================================================================
+   7. UI — info card, toast, selection
+   ===================================================================== */
+let current = null, dismissed = null, cardSrc = '', lastNear = null;
+function showCard(ex, src) {
+  current = ex; cardSrc = src;
+  $('ctitle').textContent = ex.title; $('cdesc').textContent = ex.desc; $('card').classList.add('open');
+  if (renderer.xr.isPresenting) updateXRPanel(ex);
+}
+function hideCard() { current = null; cardSrc = ''; $('card').classList.remove('open'); xrPanel.visible = false; }
+$('cclose').addEventListener('click', () => { dismissed = current; hideCard(); });
+function toast(msg) { const t = $('toast'); t.textContent = msg; t.style.display = 'block'; clearTimeout(toast.id); toast.id = setTimeout(() => t.style.display = 'none', 3500); }
+
+const raycaster = new THREE.Raycaster(), tmpV = new THREE.Vector3(), tmpM = new THREE.Matrix4();
+function pickAt(ndcX, ndcY) {
+  raycaster.setFromCamera({ x: ndcX, y: ndcY }, camera);
+  const h = raycaster.intersectObjects(pickables, false).find(i => i.object.userData.ex);
+  if (h) showCard(h.object.userData.ex, 'click');
+}
+
+function proximity() {                                   // card appears within ~3 m of an exhibit
+  camera.getWorldPosition(tmpV);
+  let best = null, bd = 3;
+  for (const e of exhibits) { const d = Math.hypot(e.pos.x - tmpV.x, e.pos.z - tmpV.z); if (d < bd) { bd = d; best = e; } }
+  if (best === lastNear) return;
+  lastNear = best;
+  if (best && best !== dismissed) showCard(best, 'prox');
+  else if (!best) { dismissed = null; if (cardSrc === 'prox') hideCard(); }
+}
+
+/* =====================================================================
+   8. CONTROLS — desktop pointer lock, keyboard, touch, collisions
+   ===================================================================== */
+const keys = {}, vel = new THREE.Vector2(), joy = { x: 0, y: 0 };
+let locked = false, started = false;
+function resolve(p, pad = .35) {                         // wall clamp + circular collisions
+  const m = HALF - .6; p.x = clamp(p.x, -m, m); p.z = clamp(p.z, -m, m);
+  for (const c of colliders) { const dx = p.x - c.x, dz = p.z - c.z, d = Math.hypot(dx, dz), r = c.r + pad;
+    if (d < r) { const k = (r - d) / (d || 1); p.x += dx * k; p.z += dz * k; } }
+}
+function look(dx, dy, s) { dolly.rotation.y -= dx * s; camera.rotation.x = clamp(camera.rotation.x - dy * s, -1.45, 1.45); }
+function resetView() { dolly.position.copy(START); dolly.rotation.set(0, 0, 0); if (!renderer.xr.isPresenting) camera.rotation.set(0, 0, 0); vel.set(0, 0); }
+
+function updateMove(dt) {
+  const k = c => keys[c] ? 1 : 0;
+  let fwd = k('KeyW') + k('ArrowUp') - k('KeyS') - k('ArrowDown') - joy.y;
+  let str = k('KeyD') + k('ArrowRight') - k('KeyA') - k('ArrowLeft') + joy.x;
+  const sp = (keys.ShiftLeft || keys.ShiftRight) ? 5.5 : 2.6, len = Math.hypot(fwd, str) || 1, sc = Math.min(1, len);
+  const sy = Math.sin(dolly.rotation.y), cy = Math.cos(dolly.rotation.y);
+  const tx = ((-sy * fwd + cy * str) / len) * sp * sc, tz = ((-cy * fwd - sy * str) / len) * sp * sc;
+  const a = Math.min(1, dt * ((fwd || str) ? 9 : 7));      // smoothed acceleration / damping
+  vel.x += (tx - vel.x) * a; vel.y += (tz - vel.y) * a;
+  tmpV.set(dolly.position.x + vel.x * dt, 0, dolly.position.z + vel.y * dt); resolve(tmpV);
+  dolly.position.x = tmpV.x; dolly.position.z = tmpV.z;
+}
+
+function initControls() {
+  const cv = renderer.domElement;
+  addEventListener('keydown', e => { keys[e.code] = true; if (e.code.startsWith('Arrow')) e.preventDefault(); });
+  addEventListener('keyup', e => keys[e.code] = false);
+  $('start').addEventListener('click', () => {
+    if (IS_TOUCH) { started = true; $('start').style.display = 'none'; return; }
+    try { const p = cv.requestPointerLock(); if (p && p.catch) p.catch(() => {}); } catch (e) { console.warn(e); }
+  });
+  document.addEventListener('pointerlockchange', () => {
+    locked = document.pointerLockElement === cv;
+    $('start').style.display = (locked || renderer.xr.isPresenting) ? 'none' : 'flex'; if (locked) started = true;
+  });
+  document.addEventListener('mousemove', e => { if (locked) look(e.movementX, e.movementY, .0022); });
+  cv.addEventListener('click', () => { if (locked) pickAt(0, 0); });         // raycast from screen centre
+
+  // Touch: drag to look, tap to select
+  let tp = null;
+  cv.addEventListener('pointerdown', e => { if (e.pointerType === 'touch' && !tp) tp = { id: e.pointerId, x: e.clientX, y: e.clientY, sx: e.clientX, sy: e.clientY, t: performance.now() }; });
+  cv.addEventListener('pointermove', e => { if (tp && e.pointerId === tp.id) { look(e.clientX - tp.x, e.clientY - tp.y, .005); tp.x = e.clientX; tp.y = e.clientY; } });
+  const end = e => { if (!tp || e.pointerId !== tp.id) return;
+    if (performance.now() - tp.t < 300 && Math.hypot(e.clientX - tp.sx, e.clientY - tp.sy) < 10) pickAt(e.clientX / innerWidth * 2 - 1, -(e.clientY / innerHeight) * 2 + 1); tp = null; };
+  cv.addEventListener('pointerup', end); cv.addEventListener('pointercancel', () => tp = null);
+
+  // Virtual joystick
+  const j = $('joy'), kn = $('knob'); let jid = null;
+  const mv = e => { const r = j.getBoundingClientRect(), dx = e.clientX - (r.left + 58), dy = e.clientY - (r.top + 58), l = Math.min(1, Math.hypot(dx, dy) / 46), a = Math.atan2(dy, dx);
+    joy.x = Math.cos(a) * l; joy.y = Math.sin(a) * l; kn.style.transform = `translate(${joy.x * 34}px,${joy.y * 34}px)`; };
+  j.addEventListener('pointerdown', e => { jid = e.pointerId; j.setPointerCapture(jid); mv(e); e.stopPropagation(); });
+  j.addEventListener('pointermove', e => { if (e.pointerId === jid) mv(e); });
+  const up = e => { if (e.pointerId === jid) { jid = null; joy.x = joy.y = 0; kn.style.transform = ''; } };
+  j.addEventListener('pointerup', up); j.addEventListener('pointercancel', up);
+}
+
+/* =====================================================================
+   9. XR — Vision Pro / WebXR: gaze+pinch select, teleport, world-space card
+   ===================================================================== */
+const marker = new THREE.Mesh(new THREE.RingGeometry(.2, .26, 48).rotateX(-Math.PI / 2),
+  std({ color: 0xffffff, roughness: .9, transparent: true, opacity: .9 }));
+marker.visible = false; marker.position.y = .01; scene.add(marker);
+
+const xrCanvas = document.createElement('canvas'); xrCanvas.width = 1100; xrCanvas.height = 420;
+const xrTex = new THREE.CanvasTexture(xrCanvas); xrTex.colorSpace = THREE.SRGBColorSpace;
+const xrPanel = new THREE.Mesh(new THREE.PlaneGeometry(1.1, .42), new THREE.MeshBasicMaterial({ map: xrTex, transparent: true, toneMapped: false }));
+xrPanel.visible = false; scene.add(xrPanel);
+
+function wrap(g, text, x, y, maxW, lh) { let line = '';
+  for (const w of text.split(' ')) { const t = line + w + ' '; if (g.measureText(t).width > maxW && line) { g.fillText(line, x, y); line = w + ' '; y += lh; } else line = t; }
+  g.fillText(line, x, y); }
+function updateXRPanel(ex) {
+  const g = xrCanvas.getContext('2d'); g.clearRect(0, 0, 1100, 420);
+  g.fillStyle = 'rgba(30,32,36,.9)'; g.beginPath(); g.roundRect(0, 0, 1100, 420, 36); g.fill();
+  g.fillStyle = '#c9a96e'; g.fillRect(0, 30, 8, 360);
+  g.fillStyle = '#e9e6df'; g.font = '600 54px system-ui,sans-serif'; g.fillText(ex.title, 50, 90);
+  g.font = '34px system-ui,sans-serif'; g.fillStyle = 'rgba(233,230,223,.9)'; wrap(g, ex.desc, 50, 150, 1000, 46);
+  xrTex.needsUpdate = true;
+  camera.getWorldPosition(tmpV);
+  const d = new THREE.Vector3(tmpV.x - ex.pos.x, 0, tmpV.z - ex.pos.z).normalize();
+  xrPanel.position.set(ex.pos.x + d.x * .9, Math.max(.75, ex.focusY - .8), ex.pos.z + d.z * .9); xrPanel.visible = true;
+}
+
+const controllers = [];
+function rayFrom(c) { tmpM.identity().extractRotation(c.matrixWorld); raycaster.ray.origin.setFromMatrixPosition(c.matrixWorld); raycaster.ray.direction.set(0, 0, -1).applyMatrix4(tmpM); }
+function castXR(c) {
+  rayFrom(c);
+  const he = raycaster.intersectObjects(pickables, false).find(i => i.object.userData.ex), hf = raycaster.intersectObject(floorMesh, false)[0];
+  return { ex: he && (!hf || he.distance < hf.distance) ? he.object.userData.ex : null, floor: hf ? hf.point.clone() : null };
+}
+function teleport(p) {
+  resolve(p, .45);
+  const off = camera.position.clone().applyAxisAngle(new THREE.Vector3(0, 1, 0), dolly.rotation.y);
+  dolly.position.set(p.x - off.x, 0, p.z - off.z);
+}
+function initXRInput() {
+  for (let i = 0; i < 2; i++) {
+    const c = renderer.xr.getController(i); dolly.add(c); controllers.push(c); c.userData = {};
+    const line = new THREE.Line(new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(), new THREE.Vector3(0, 0, -3)]), new THREE.LineBasicMaterial({ color: 0xcfcfcf, transparent: true, opacity: .5 }));
+    line.visible = false; c.add(line);
+    c.addEventListener('connected', e => { c.userData.transient = e.data.targetRayMode === 'transient-pointer'; c.userData.hover = !c.userData.transient; line.visible = !c.userData.transient; });
+    c.addEventListener('disconnected', () => { c.userData.hover = false; line.visible = false; });
+    c.addEventListener('selectstart', () => { c.userData.hover = true; c.userData.start = castXR(c); });   // pinch begins
+    c.addEventListener('select', () => {                                                                  // pinch released = activate
+      let r = castXR(c); if (!r.ex && !r.floor) r = c.userData.start || r;
+      if (r.ex) showCard(r.ex, 'click'); else if (r.floor) teleport(r.floor);
+    });
+    c.addEventListener('selectend', () => { if (c.userData.transient) c.userData.hover = false; });
+  }
+  renderer.xr.addEventListener('sessionstart', () => { $('start').style.display = 'none'; renderer.xr.setFoveation?.(1); if (current) updateXRPanel(current); });
+  renderer.xr.addEventListener('sessionend', () => { marker.visible = false; xrPanel.visible = false; camera.position.set(0, EYE, 0); camera.rotation.set(0, 0, 0);
+    if (!IS_TOUCH && !locked) $('start').style.display = 'flex'; });
+}
+async function initXRButton() {                          // shown only if immersive-vr is supported; silent otherwise
+  try {
+    if (!navigator.xr || !(await navigator.xr.isSessionSupported('immersive-vr'))) return;
+    const b = document.createElement('button'); b.className = 'tb'; b.textContent = 'VR / Məkanda Gir';
+    b.onclick = async () => { try { const s = await navigator.xr.requestSession('immersive-vr', { optionalFeatures: ['local-floor', 'hand-tracking'] }); await renderer.xr.setSession(s); } catch (e) { console.warn(e); } };
+    $('toolbar').appendChild(b);
+  } catch (e) { /* unsupported: show nothing */ }
+}
+function updateXR() {
+  marker.visible = false;
+  for (const c of controllers) { if (!c.userData.hover) continue; const r = castXR(c); if (r.floor && !r.ex) { marker.position.set(r.floor.x, .01, r.floor.z); marker.visible = true; } }
+  if (xrPanel.visible) { camera.getWorldPosition(tmpV); xrPanel.lookAt(tmpV.x, xrPanel.position.y, tmpV.z); }
+}
+
+/* =====================================================================
+   10. MODEL LOADING — user .glb/.gltf onto the showcase stand
+   ===================================================================== */
+function disposeTree(o) {
+  o.traverse(n => { if (!n.isMesh) return; n.geometry?.dispose();
+    (Array.isArray(n.material) ? n.material : [n.material]).forEach(m => { for (const k in m) if (m[k]?.isTexture) m[k].dispose(); m.dispose(); }); });
+}
+let modelRoot = null;
+function loadModel(file) {
+  let url; try { url = URL.createObjectURL(file); } catch (e) { toast('Fayl oxunmadı'); return; }
+  try {
+    new GLTFLoader().load(url, gltf => {
+      URL.revokeObjectURL(url);
+      if (modelRoot) { holder.remove(modelRoot); disposeTree(modelRoot); for (let i = pickables.length - 1; i >= 0; i--) if (pickables[i].userData.isModel) pickables.splice(i, 1); }
+      const root = gltf.scene; modelRoot = root;
+      let b = new THREE.Box3().setFromObject(root), s = new THREE.Vector3(); b.getSize(s);
+      root.scale.setScalar(1.4 / (Math.max(s.x, s.y, s.z) || 1));            // auto-scale to ~1.4 m
+      b = new THREE.Box3().setFromObject(root); const c = b.getCenter(new THREE.Vector3());
+      root.position.set(-c.x, -b.min.y, -c.z);                                // centre on stand, sit on top
+      const ex = exhibits.find(e => e.lift === holder);
+      root.traverse(o => { if (o.isMesh) { o.castShadow = o.receiveShadow = true; o.userData.ex = ex; o.userData.isModel = true; pickables.push(o);
+        (Array.isArray(o.material) ? o.material : [o.material]).forEach(m => { if ('envMapIntensity' in m) m.envMapIntensity = .5; }); } });
+      holder.add(root); placeholder.visible = false;
+      ex.title = 'Yüklənmiş model: ' + file.name; ex.desc = 'Model mərkəzi stendə yerləşdirildi və 1,4 m ölçüsünə uyğunlaşdırıldı.';
+      showCard(ex, 'click'); renderer.shadowMap.needsUpdate = true;
+    }, undefined, err => { URL.revokeObjectURL(url); console.warn(err); toast('Model yüklənmədi. Faylın .glb/.gltf olduğunu yoxlayın.'); });
+  } catch (e) { console.warn(e); toast('Model yüklənmədi'); }
+}
+
+/* =====================================================================
+   11. ANIMATION LOOP — shared by desktop and XR
+   ===================================================================== */
+const clock = new THREE.Clock();
+function frame() {
+  const dt = Math.min(clock.getDelta(), .05), xr = renderer.xr.isPresenting;
+  if (!xr && (locked || started)) updateMove(dt);
+  for (const e of exhibits) {                              // subtle highlight: slight scale lift, never a glow
+    e.target = e === current ? 1.04 : 1; e.s += (e.target - e.s) * Math.min(1, dt * 10); e.lift.scale.setScalar(e.s); }
+  proximity();
+  if (xr) updateXR();
+  renderer.render(scene, camera);
+}
+
+/* =====================================================================
+   12. BOOT — build with a loading state, wire up UI
+   ===================================================================== */
+addEventListener('resize', () => { camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix(); if (!renderer.xr.isPresenting) renderer.setSize(innerWidth, innerHeight); });
+$('btnModel').addEventListener('click', () => $('file').click());
+$('file').addEventListener('change', e => { const f = e.target.files[0]; if (f) loadModel(f); e.target.value = ''; });
+$('btnReset').addEventListener('click', resetView);
+
+requestAnimationFrame(() => setTimeout(() => {           // let the loading screen paint first
+  try {
+    buildRoom(); buildLights(); buildExhibits(); initControls(); initXRInput(); initXRButton();
+    resetView(); renderer.shadowMap.needsUpdate = true;
+    $('loading').style.display = 'none'; $('start').style.display = 'flex';
+    renderer.setAnimationLoop(frame);
+  } catch (e) { console.error(e); $('loading').querySelector('.panel').textContent = 'Zalı yükləmək mümkün olmadı'; }
+}, 30));
+</script>
+</body>
+</html>
