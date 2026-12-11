@@ -1,0 +1,453 @@
+<!DOCTYPE html>
+<html lang="az">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>VREX-2026 · Bakı Ekspo Mərkəzi</title>
+<link rel="icon" href="data:,">
+<style>
+:root{--ink:#eceff4;--slate:rgba(18,22,30,.74);--line:rgba(255,255,255,.14);--acc:#5aa9ff}
+*{box-sizing:border-box}
+html,body{margin:0;height:100%;overflow:hidden;background:#0c0e12;color:var(--ink);touch-action:none;font-family:system-ui,-apple-system,"Segoe UI",Roboto,Arial,sans-serif;-webkit-user-select:none;user-select:none}
+canvas{display:block;outline:none}
+.glass{background:var(--slate);backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px);border:1px solid var(--line)}
+#toolbar{position:fixed;top:14px;right:14px;z-index:5;display:flex;gap:8px;padding:8px;border-radius:12px;flex-wrap:wrap;justify-content:flex-end;max-width:calc(100vw - 28px)}
+.tb{font:inherit;font-size:13px;color:var(--ink);background:rgba(255,255,255,.07);border:1px solid var(--line);border-radius:8px;padding:8px 12px;cursor:pointer}
+.tb:hover{background:rgba(255,255,255,.16)}
+#hint{position:fixed;left:16px;bottom:14px;z-index:4;font-size:12px;opacity:.7;pointer-events:none}
+#card{position:fixed;left:50%;bottom:22px;z-index:6;width:min(580px,calc(100vw - 28px));padding:16px 48px 16px 18px;border-radius:14px;transform:translate(-50%,150%);opacity:0;transition:transform .45s cubic-bezier(.2,.8,.2,1),opacity .35s;border-left:3px solid var(--acc)}
+#card.open{transform:translate(-50%,0);opacity:1}
+#ctitle{margin:0 0 6px;font-size:18px;font-weight:600}
+#cdesc{margin:0;font-size:14px;line-height:1.5;opacity:.88}
+#cclose{position:absolute;top:8px;right:8px;width:32px;height:32px;border-radius:8px;border:0;background:transparent;color:var(--ink);font-size:20px;cursor:pointer}
+.screen{position:fixed;inset:0;z-index:20;display:flex;align-items:center;justify-content:center;text-align:center;background:rgba(10,12,16,.85)}
+#start{z-index:10;cursor:pointer;background:rgba(10,12,16,.45);display:none}
+.panel{padding:26px 34px;border-radius:16px;font-size:18px}
+.panel small{display:block;margin-top:8px;font-size:13px;opacity:.65}
+#joy{position:fixed;left:22px;bottom:26px;width:116px;height:116px;border-radius:50%;z-index:7;display:none;touch-action:none}
+#knob{position:absolute;left:34px;top:34px;width:48px;height:48px;border-radius:50%;background:rgba(255,255,255,.28);border:1px solid var(--line)}
+#toast{position:fixed;top:70px;left:50%;transform:translateX(-50%);z-index:30;padding:10px 16px;border-radius:10px;font-size:14px;display:none}
+body.touch #joy{display:block}body.touch #hint{display:none}body.touch #card{bottom:160px}
+</style>
+<script type="importmap">
+{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"}}
+</script>
+</head>
+<body>
+<div id="toolbar" class="glass">
+  <button class="tb" id="btnModel">Model yüklə (.glb/.gltf)</button>
+  <button class="tb" id="btnReset">Mövqeyi sıfırla</button>
+  <input type="file" id="file" accept=".glb,.gltf" hidden>
+</div>
+<div id="hint">WASD – hərəkət, Shift – qaç, Siçan – baxış, Klik – baxmaq, Esc – çıxış</div>
+<div id="card" class="glass"><h2 id="ctitle"></h2><p id="cdesc"></p><button id="cclose" aria-label="Bağla">×</button></div>
+<div id="joy" class="glass"><div id="knob"></div></div>
+<div id="toast" class="glass"></div>
+<div id="start" class="screen"><div class="panel glass"><span id="startTxt">Başlamaq üçün klikləyin</span><small>Esc – kursoru buraxmaq</small></div></div>
+<div id="loading" class="screen"><div class="panel glass">VREX-2026 hazırlanır…<small>Teksturalar yaradılır</small></div></div>
+
+<script type="module">
+/* ============================ 1. SETUP ============================ */
+import * as THREE from 'three';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+
+const $ = id => document.getElementById(id);
+const IS_TOUCH = matchMedia('(pointer:coarse)').matches;
+if (IS_TOUCH) { document.body.classList.add('touch'); $('startTxt').textContent = 'Başlamaq üçün toxunun'; }
+const HX = 60, HZ = 40, HH = 14, EYE = 1.7, START = new THREE.Vector3(0, 0, 35), ENV_I = .45;
+const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
+
+const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.setSize(innerWidth, innerHeight);
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+renderer.toneMapping = THREE.ACESFilmicToneMapping; renderer.toneMappingExposure = 1.0;
+renderer.shadowMap.enabled = true; renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+renderer.shadowMap.autoUpdate = false;                 // static shadows rendered once: big lag saver, also in XR
+renderer.xr.enabled = true; renderer.xr.setReferenceSpaceType('local-floor');
+document.body.appendChild(renderer.domElement);
+
+const scene = new THREE.Scene(); scene.background = new THREE.Color(0x12151a);
+const camera = new THREE.PerspectiveCamera(70, innerWidth / innerHeight, .05, 260);
+const dolly = new THREE.Group(); dolly.add(camera); scene.add(dolly); camera.position.set(0, EYE, 0);
+const pmrem = new THREE.PMREMGenerator(renderer);
+scene.environment = pmrem.fromScene(new RoomEnvironment(), .04).texture;
+
+/* ============================ 2. TEXTURES ============================ */
+function rng(s) { return () => { s |= 0; s = s + 0x6D2B79F5 | 0; let t = Math.imul(s ^ s >>> 15, 1 | s); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; }; }
+function tex(w, h, draw, rep, srgb = true) {
+  const c = document.createElement('canvas'); c.width = w; c.height = h; draw(c.getContext('2d'), w, h);
+  const t = new THREE.CanvasTexture(c); t.wrapS = t.wrapT = THREE.RepeatWrapping; if (rep) t.repeat.set(rep[0], rep[1]);
+  t.colorSpace = srgb ? THREE.SRGBColorSpace : THREE.NoColorSpace; t.anisotropy = 8; return t;
+}
+// Polished concrete: 2x2 slabs with joints, tint variation, speckle
+const drawFloor = (g, w) => { const r = rng(3), n = 2, s = w / n;
+  for (let i = 0; i < n; i++) for (let j = 0; j < n; j++) { const l = 150 + r() * 22; g.fillStyle = `rgb(${l},${l + 2},${l + 6})`; g.fillRect(i * s, j * s, s, s);
+    for (let k = 0; k < 900; k++) { g.fillStyle = `rgba(${r() > .5 ? '255,255,255' : '0,0,0'},${r() * .05})`; g.fillRect(i * s + r() * s, j * s + r() * s, 3, 3); } }
+  g.strokeStyle = '#5c6068'; g.lineWidth = 4; for (let i = 0; i <= n; i++) { g.beginPath(); g.moveTo(i * s, 0); g.lineTo(i * s, w); g.moveTo(0, i * s); g.lineTo(w, i * s); g.stroke(); } };
+// Wall cladding: light panels with joints
+const drawWall = (g, w) => { g.fillStyle = '#d9dce1'; g.fillRect(0, 0, w, w); const r = rng(5);
+  for (let i = 0; i < 4; i++) { g.fillStyle = `rgba(0,0,0,${r() * .04})`; g.fillRect(i * w / 4, 0, w / 4, w); }
+  g.strokeStyle = '#9ea3ab'; g.lineWidth = 3; for (let i = 0; i <= 4; i++) { g.beginPath(); g.moveTo(i * w / 4, 0); g.lineTo(i * w / 4, w); g.stroke(); } };
+
+// Text sign: dark panel, title, optional subtitle and accent line
+function sign(title, sub, wm, hm, o = {}) {
+  const W = 1024, H = Math.round(W * hm / wm), c = document.createElement('canvas'); c.width = W; c.height = H; const g = c.getContext('2d');
+  const gr = g.createLinearGradient(0, 0, W, H); gr.addColorStop(0, o.bg || '#10141b'); gr.addColorStop(1, o.bg2 || '#1b2331'); g.fillStyle = gr; g.fillRect(0, 0, W, H);
+  g.fillStyle = o.acc || '#5aa9ff'; g.fillRect(0, H - H * .045, W, H * .045);
+  g.fillStyle = o.fg || '#fff'; g.textAlign = 'center'; g.textBaseline = 'middle';
+  const px = H * (sub ? .46 : .55); g.font = `700 ${px}px system-ui,"Segoe UI",Arial,sans-serif`; try { g.letterSpacing = (o.ls ?? px * .05) + 'px'; } catch (e) {}
+  g.fillText(title, W / 2, H * (sub ? .4 : .5), W * .94);
+  if (sub) { g.font = `400 ${H * .14}px system-ui,Arial,sans-serif`; g.letterSpacing = '2px'; g.fillStyle = 'rgba(255,255,255,.75)'; g.fillText(sub, W / 2, H * .78, W * .94); }
+  const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 8;
+  return new THREE.Mesh(new THREE.PlaneGeometry(wm, hm), new THREE.MeshBasicMaterial({ map: t, toneMapped: false }));
+}
+
+/* ============================ 3. MATERIALS ============================ */
+const std = o => new THREE.MeshStandardMaterial({ envMapIntensity: ENV_I, ...o });
+const M = {
+  floor: std({ map: tex(1024, 1024, drawFloor, [HX * 2 / 8, HZ * 2 / 8]), roughness: .3, metalness: .05, envMapIntensity: .6 }),
+  wall: std({ map: tex(512, 512, drawWall, [30, 3]), roughness: .75 }),
+  dark: std({ color: 0x1b1e24, roughness: .55, metalness: .6 }),
+  steel: std({ color: 0x8b9099, roughness: .4, metalness: .85, envMapIntensity: .8 }),
+  white: std({ color: 0xf2f3f5, roughness: .18, envMapIntensity: .9 }),
+  carpet: std({ color: 0x2a3140, roughness: .95 }),
+  ceil: std({ color: 0x23262c, roughness: .9 }),
+  glass: new THREE.MeshPhysicalMaterial({ color: 0xcfe6ff, transparent: true, opacity: .14, roughness: 0, envMapIntensity: 1, depthWrite: false }),
+  light: new THREE.MeshBasicMaterial({ color: 0xf6f3ea }),
+  led: new THREE.MeshBasicMaterial({ color: 0xbfd9ff }),
+  paintR: new THREE.MeshPhysicalMaterial({ color: 0x8a1518, roughness: .25, metalness: .3, clearcoat: 1, clearcoatRoughness: .08, envMapIntensity: 1 }),
+  paintW: new THREE.MeshPhysicalMaterial({ color: 0xe9eaec, roughness: .25, metalness: .2, clearcoat: 1, clearcoatRoughness: .08, envMapIntensity: 1 }),
+  carGlass: std({ color: 0x07090c, roughness: .05, metalness: .9, envMapIntensity: 1.2 }),
+  tyre: std({ color: 0x0e0e10, roughness: .9 }),
+  titan: std({ color: 0x9a948c, roughness: .35, metalness: .9, envMapIntensity: .9 }),
+  black: std({ color: 0x15161a, roughness: .35, metalness: .7 })
+};
+
+/* ============================ 4. HALL ============================ */
+const cols = [], pickables = [], exhibits = [], spin = [];
+const mesh = (geo, mat, x = 0, y = 0, z = 0, sh = false) => { const m = new THREE.Mesh(geo, mat); m.position.set(x, y, z); m.castShadow = sh; m.receiveShadow = true; return m; };
+const box = (w, h, d, mat, x, y, z, parent = scene, sh = false) => { const m = mesh(new THREE.BoxGeometry(w, h, d), mat, x, y, z, sh); parent.add(m); return m; };
+const rect = (x0, x1, z0, z1) => cols.push({ x0, x1, z0, z1 });
+const circ = (x, z, r) => cols.push({ x, z, r });
+let floorMesh;
+
+function buildHall() {
+  floorMesh = new THREE.Mesh(new THREE.PlaneGeometry(HX * 2, HZ * 2), M.floor); floorMesh.rotation.x = -Math.PI / 2; floorMesh.receiveShadow = true; scene.add(floorMesh);
+  box(10, .02, 66, M.carpet, 0, .011, 5);                                // central entrance carpet
+  // Walls with LED base strip
+  [[0, -HZ, 0, HX * 2], [0, HZ, Math.PI, HX * 2], [-HX, 0, Math.PI / 2, HZ * 2], [HX, 0, -Math.PI / 2, HZ * 2]].forEach(([x, z, ry, len]) => {
+    const g = new THREE.Group(); g.position.set(x, 0, z); g.rotation.y = ry; scene.add(g);
+    const w = new THREE.Mesh(new THREE.PlaneGeometry(len, HH), M.wall); w.position.y = HH / 2; w.receiveShadow = true; w.material.map.repeat.set(len / 4, 3); g.add(w);
+    box(len, .25, .08, M.dark, 0, .125, .04, g); box(len, .06, .06, M.led, 0, .3, .05, g);
+  });
+  // Ceiling, steel trusses (one instanced mesh), light strips (one instanced mesh)
+  const c = new THREE.Mesh(new THREE.PlaneGeometry(HX * 2, HZ * 2), M.ceil); c.rotation.x = Math.PI / 2; c.position.y = HH; scene.add(c);
+  const tr = [], m4 = new THREE.Matrix4(), q = new THREE.Quaternion(), p = new THREE.Vector3(), s = new THREE.Vector3();
+  for (let z = -HZ + 5; z < HZ; z += 10) tr.push([HX * 2, .7, .5, 0, HH - .5, z]);
+  for (let x = -HX + 7.5; x < HX; x += 15) tr.push([.5, .7, HZ * 2, x, HH - 1.3, 0]);
+  const T = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 1, 1), M.steel, tr.length);
+  tr.forEach((t, i) => { T.setMatrixAt(i, m4.compose(p.set(t[3], t[4], t[5]), q, s.set(t[0], t[1], t[2]))); }); scene.add(T);
+  const ls = []; for (let x = -52; x <= 52; x += 8) ls.push(x);
+  const L = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 1, 1), M.light, ls.length);
+  ls.forEach((x, i) => L.setMatrixAt(i, m4.compose(p.set(x, HH - .15, 0), q, s.set(.6, .08, 70)))); scene.add(L);
+  // Steel columns (instanced) with collision circles
+  const cp = []; for (const x of [-42, -18, 18, 42]) for (const z of [-4, 32]) cp.push([x, z]);
+  const C = new THREE.InstancedMesh(new THREE.CylinderGeometry(.5, .5, HH, 24), M.white, cp.length);
+  cp.forEach(([x, z], i) => { C.setMatrixAt(i, m4.compose(p.set(x, HH / 2, z), q, s.set(1, 1, 1))); circ(x, z, .6); }); C.castShadow = true; scene.add(C);
+
+  // Giant back-wall title VREX-2026
+  const t = sign('VREX-2026', 'Bakı Ekspo Mərkəzi · Texnologiya Sərgisi', 44, 11, { bg: '#0b0e13', bg2: '#17202e', ls: 28 }); t.position.set(0, 8.2, -HZ + .06); scene.add(t);
+  const t2 = sign('VREX-2026', null, 16, 3, { bg: '#0b0e13', bg2: '#17202e' }); t2.position.set(0, 5.5, HZ - .06); t2.rotation.y = Math.PI; scene.add(t2);
+
+  // Central LED video wall (animated lightly)
+  box(21, 7, .4, M.dark, 0, 5.5, -22, scene, true); box(.5, 2.2, .5, M.steel, -9, 1.1, -22); box(.5, 2.2, .5, M.steel, 9, 1.1, -22);
+  ledCv = document.createElement('canvas'); ledCv.width = 768; ledCv.height = 224; ledTex = new THREE.CanvasTexture(ledCv); ledTex.colorSpace = THREE.SRGBColorSpace;
+  const led = new THREE.Mesh(new THREE.PlaneGeometry(20, 5.85), new THREE.MeshBasicMaterial({ map: ledTex, toneMapped: false })); led.position.set(0, 5.5, -21.78); scene.add(led);
+  rect(-10.5, 10.5, -22.4, -21.4); drawLED(0);
+}
+let ledCv, ledTex;
+function drawLED(t) {
+  const g = ledCv.getContext('2d'), W = 768, H = 224, gr = g.createLinearGradient(0, 0, W, 0);
+  gr.addColorStop(0, '#0a1424'); gr.addColorStop((Math.sin(t * .5) + 1) / 2, '#1d4f8f'); gr.addColorStop(1, '#0a1424'); g.fillStyle = gr; g.fillRect(0, 0, W, H);
+  g.fillStyle = 'rgba(255,255,255,.12)'; for (let i = 0; i < 24; i++) { const h = 20 + (Math.sin(t * 2 + i * .7) + 1) * 40; g.fillRect(i * 32 + 6, H - h, 20, h); }
+  g.fillStyle = '#fff'; g.textAlign = 'center'; g.font = '700 84px system-ui,Arial'; g.fillText('VREX-2026', W / 2, 105);
+  g.font = '28px system-ui,Arial'; g.fillStyle = 'rgba(255,255,255,.8)'; g.fillText('Gələcəyin texnologiyaları Bakıda', W / 2, 150); ledTex.needsUpdate = true;
+}
+
+/* ============================ 5. EXHIBITS ============================ */
+function addExhibit(ex, lift, roots) {
+  ex.lift = lift; ex.s = 1; ex.t = 1; exhibits.push(ex);
+  roots.forEach(r => r.traverse(o => { if (o.isMesh) { o.userData.ex = ex; if (!pickables.includes(o)) pickables.push(o); } }));
+}
+const rr = (w, h, r) => { const s = new THREE.Shape(), x = -w / 2, y = -h / 2;
+  s.moveTo(x + r, y); s.lineTo(x + w - r, y); s.quadraticCurveTo(x + w, y, x + w, y + r); s.lineTo(x + w, y + h - r); s.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
+  s.lineTo(x + r, y + h); s.quadraticCurveTo(x, y + h, x, y + h - r); s.lineTo(x, y + r); s.quadraticCurveTo(x, y, x + r, y); return s; };
+
+// ---- Tesla room: glass pavilion + two stylised electric cars on turntables
+function car(paint) {
+  const g = new THREE.Group(), s = new THREE.Shape();
+  s.moveTo(-2.3, .3); s.lineTo(-2.35, .8); s.quadraticCurveTo(-2.3, 1.02, -1.8, 1.06); s.quadraticCurveTo(-1, 1.45, -.1, 1.47); s.quadraticCurveTo(.7, 1.47, 1.25, 1.08);
+  s.quadraticCurveTo(2, .95, 2.3, .78); s.quadraticCurveTo(2.38, .6, 2.3, .3); s.lineTo(-2.3, .3);
+  const body = new THREE.ExtrudeGeometry(s, { depth: 1.7, bevelEnabled: true, bevelSize: .08, bevelThickness: .08, bevelSegments: 4, curveSegments: 28 }); body.translate(0, 0, -.85);
+  g.add(mesh(body, paint, 0, 0, 0, false));
+  const gs = new THREE.Shape(); gs.moveTo(-1.35, 1.1); gs.quadraticCurveTo(-.95, 1.4, -.1, 1.42); gs.quadraticCurveTo(.6, 1.42, 1.1, 1.1); gs.lineTo(-1.35, 1.1);
+  const gl = new THREE.ExtrudeGeometry(gs, { depth: 1.98, bevelEnabled: false }); gl.translate(0, 0, -.99); g.add(mesh(gl, M.carGlass));
+  for (const sx of [-1.4, 1.4]) for (const sz of [-.88, .88]) {
+    const w = mesh(new THREE.CylinderGeometry(.36, .36, .26, 32).rotateX(Math.PI / 2), M.tyre, sx, .36, sz); const r = mesh(new THREE.CylinderGeometry(.23, .23, .28, 24).rotateX(Math.PI / 2), M.steel, sx, .36, sz); g.add(w, r); }
+  for (const sz of [-.6, .6]) { g.add(mesh(new THREE.BoxGeometry(.05, .06, .35), M.light, 2.36, .72, sz)); g.add(mesh(new THREE.BoxGeometry(.05, .07, .5), new THREE.MeshBasicMaterial({ color: 0xa01010 }), -2.37, .85, sz)); }
+  return g;
+}
+function buildTesla() {
+  const gm = (w, x, z, rotY) => { box(w, 5, .1, M.glass, x, 2.5, z); box(w, .12, .14, M.dark, x, 5, z); box(w, .12, .14, M.dark, x, .06, z); };
+  gm(16, -52, -10); gm(6, -33, -10); box(.12, 5, .12, M.dark, -44, 2.5, -10); box(.12, 5, .12, M.dark, -36, 2.5, -10);
+  const sw = box(.1, 5, 30, M.glass, -30, 2.5, -25); box(.14, .12, 30, M.dark, -30, 5, -25);
+  rect(-60, -44, -10.2, -9.8); rect(-36, -30, -10.2, -9.8); rect(-30.2, -29.8, -40, -10);
+  box(30, .04, 30, M.white, -45, .03, -25);                                  // glossy showroom floor
+  const hd = sign('TESLA', 'Elektrik mobillik', 9, 2.4, { bg: '#0d0d0f', bg2: '#16171a', acc: '#c8102e', ls: 30 }); hd.position.set(-40, 6.2, -9.9); scene.add(hd);
+  const bw = sign('TESLA', 'Gələcəyin sürüşü', 22, 6, { bg: '#0d0d0f', bg2: '#1a1b1f', acc: '#c8102e', ls: 40 }); bw.position.set(-HX + .08, 6, -25); bw.rotation.y = Math.PI / 2; scene.add(bw);
+  [[-50, -27, M.paintR, 'Tesla Model S (üslubi model)', 'Sakit elektrik sürüş, geniş şüşə dam və aerodinamik gövdə. Bu, sərgi üçün hazırlanmış üslubi 3D təsvirdir.'],
+   [-40, -21, M.paintW, 'Tesla Model 3 (üslubi model)', 'Kompakt və səmərəli elektrik sedan. Minimalist daxili məkan və səssiz hərəkət ideyasını təqdim edir.']].forEach(([x, z, paint, title, desc], i) => {
+    const base = new THREE.Group(); base.position.set(x, 0, z); scene.add(base);
+    base.add(mesh(new THREE.CylinderGeometry(3.2, 3.3, .22, 64), M.dark, 0, .11, 0, false));
+    const lift = new THREE.Group(); lift.position.y = .22; base.add(lift); const spinner = new THREE.Group(); lift.add(spinner); spinner.add(car(paint)); spin.push([spinner, .25]);
+    addExhibit({ title, desc, pos: new THREE.Vector3(x, 0, z), y: 1.5 }, lift, [base]); circ(x, z, 3.4);
+    spot(x + 2, 13, z + 3, x, 1, z, 900, .5);
+  });
+}
+
+// ---- Mobile zone: iPhone and Samsung Galaxy showcase
+function phone(kind) {
+  const g = new THREE.Group(), W = .75, H = 1.55, D = .085, body = kind === 'ip' ? M.titan : M.black;
+  const geo = new THREE.ExtrudeGeometry(rr(W, H, .11), { depth: D, bevelEnabled: true, bevelSize: .012, bevelThickness: .012, bevelSegments: 4, curveSegments: 16 }); geo.translate(0, 0, -D / 2); g.add(mesh(geo, body));
+  const c = document.createElement('canvas'); c.width = 360; c.height = 744; const x = c.getContext('2d'), gr = x.createLinearGradient(0, 0, 360, 744);
+  gr.addColorStop(0, kind === 'ip' ? '#1d3b6e' : '#0f3d3a'); gr.addColorStop(.6, kind === 'ip' ? '#c05c7e' : '#2a7f6f'); gr.addColorStop(1, kind === 'ip' ? '#f2b36b' : '#d9b36a'); x.fillStyle = gr; x.fillRect(0, 0, 360, 744);
+  x.fillStyle = '#fff'; x.textAlign = 'center'; x.font = '300 110px system-ui,Arial'; x.fillText('9:41', 180, 200); x.font = '26px system-ui,Arial'; x.fillText(kind === 'ip' ? 'iPhone' : 'Samsung Galaxy', 180, 250);
+  x.fillStyle = '#000'; if (kind === 'ip') { x.beginPath(); x.roundRect(120, 22, 120, 34, 17); x.fill(); } else { x.beginPath(); x.arc(180, 38, 11, 0, 7); x.fill(); }
+  const st = new THREE.CanvasTexture(c); st.colorSpace = THREE.SRGBColorSpace;
+  const scr = new THREE.Mesh(new THREE.PlaneGeometry(W - .05, H - .05), new THREE.MeshBasicMaterial({ map: st, toneMapped: false })); scr.position.z = D / 2 + .015; g.add(scr);
+  const lens = (lx, ly, r) => { g.add(mesh(new THREE.CylinderGeometry(r, r, .05, 28).rotateX(Math.PI / 2), M.steel, lx, ly, -D / 2 - .03)); g.add(mesh(new THREE.CylinderGeometry(r * .62, r * .62, .06, 28).rotateX(Math.PI / 2), M.carGlass, lx, ly, -D / 2 - .035)); };
+  if (kind === 'ip') { const b = new THREE.ExtrudeGeometry(rr(.38, .38, .08), { depth: .025, bevelEnabled: false, curveSegments: 10 }); b.translate(-.14, .5, -D / 2 - .025); g.add(mesh(b, M.titan)); lens(-.25, .6, .075); lens(-.03, .6, .075); lens(-.14, .4, .075); }
+  else { lens(-.22, .62, .06); lens(-.22, .46, .06); lens(-.22, .3, .06); }
+  return g;
+}
+function buildMobile() {
+  const bw = sign('MOBİL TEXNOLOGİYALAR', 'iPhone · Samsung Galaxy', 24, 6, { bg: '#0d1117', bg2: '#1c2533', acc: '#5aa9ff', ls: 6 }); bw.position.set(HX - .08, 6, -25); bw.rotation.y = -Math.PI / 2; scene.add(bw);
+  box(30, .04, 30, M.carpet, 45, .03, -25);
+  [['ip', 40, 'iPhone', 'Titan görünüşlü çərçivə, üç kameralı arxa blok və parlaq ekran. Sərgi üçün böyüdülmüş üslubi 3D təsvir.', '#ffffff'],
+   ['sg', 52, 'Samsung Galaxy', 'Nazik gövdə, şaquli yerləşmiş üç obyektiv və geniş AMOLED ekran. Sərgi üçün böyüdülmüş üslubi 3D təsvir.', '#5aa9ff']].forEach(([k, x, title, desc, acc]) => {
+    const z = -25, base = new THREE.Group(); base.position.set(x, 0, z); scene.add(base);
+    base.add(mesh(new THREE.CylinderGeometry(2.2, 2.3, .6, 48), M.white, 0, .3, 0, true)); base.add(mesh(new THREE.TorusGeometry(2.2, .03, 8, 64).rotateX(Math.PI / 2), M.led, 0, .62, 0));
+    const lift = new THREE.Group(); lift.position.y = 1.55; base.add(lift); const sp = new THREE.Group(); lift.add(sp); sp.add(phone(k)); spin.push([sp, .5]);
+    const pl = sign(title, null, 4, .9, { bg: '#10141b', acc }); pl.position.set(x, .25, z + 2.3); scene.add(pl);
+    addExhibit({ title, desc, pos: new THREE.Vector3(x, 0, z), y: 2.2 }, lift, [base]); circ(x, z, 2.4);
+    spot(x + 1, 13, z + 3, x, 1.6, z, 800, .45);
+  });
+}
+
+// ---- Tech booths (two rows of five), each with a compact procedural product
+const BOOTHS = [
+  ['Süni İntellekt', 'Maşın öyrənməsi və generativ modellər: şirkətlər üçün ağıllı avtomatlaşdırma həlləri.', '#5aa9ff'],
+  ['Robototexnika', 'Sənaye və xidmət robotları: dəqiq hərəkət, görmə sistemləri və təhlükəsiz əməkdaşlıq.', '#ff8a3d'],
+  ['Virtual Reallıq', 'VR və AR qurğuları ilə təhsil, tibb və əyləncə üçün immersiv təcrübələr.', '#b07cff'],
+  ['Kibertəhlükəsizlik', 'Şəbəkə və məlumatların qorunması, hücumlara qarşı real vaxt monitorinqi.', '#37d0a0'],
+  ['5G Şəbəkələr', 'Yüksək sürətli, aşağı gecikməli rabitə infrastrukturu və ağıllı bağlantılar.', '#4ac3ff'],
+  ['Yaşıl Enerji', 'Külək və günəş enerjisi texnologiyaları, saxlama və səmərəli paylama.', '#7ed957'],
+  ['Dronlar', 'Aerofotoqrafiya, kənd təsərrüfatı və logistika üçün pilotsuz uçuş aparatları.', '#ffd24a'],
+  ['3D Çap', 'Prototipdən istehsala qədər əlavə istehsal texnologiyaları.', '#ff6b8b'],
+  ['Ağıllı Şəhər', 'Sensorlar, nəqliyyat idarəetməsi və rəqəmsal xidmətlərlə inteqrasiya olunmuş şəhər.', '#5ad1ff'],
+  ['Kvant Hesablama', 'Kubitlər əsasında işləyən yeni nəsil hesablama və kriptoqrafiya araşdırmaları.', '#c58bff']
+];
+const mk = (geo, mat, x, y, z) => mesh(geo, mat, x, y, z, true);
+const PROD = [
+  g => { g.add(mk(new THREE.BoxGeometry(.6, .08, .6), M.black, 0, .04, 0), mk(new THREE.BoxGeometry(.32, .05, .32), M.steel, 0, .11, 0)); },
+  g => { g.add(mk(new THREE.BoxGeometry(.3, .4, .2), M.white, 0, .3, 0), mk(new THREE.SphereGeometry(.14, 24, 16), M.white, 0, .62, 0), mk(new THREE.CylinderGeometry(.04, .04, .35, 12), M.steel, -.22, .3, 0), mk(new THREE.CylinderGeometry(.04, .04, .35, 12), M.steel, .22, .3, 0)); },
+  g => { g.add(mk(new THREE.BoxGeometry(.4, .18, .22), M.black, 0, .3, 0), mk(new THREE.TorusGeometry(.2, .02, 8, 32), M.steel, 0, .3, 0)); },
+  g => { g.add(mk(new THREE.CylinderGeometry(.25, .25, .06, 6), M.steel, 0, .1, 0), mk(new THREE.SphereGeometry(.18, 24, 16), M.black, 0, .3, 0)); },
+  g => { g.add(mk(new THREE.CylinderGeometry(.03, .05, .8, 12), M.steel, 0, .4, 0)); for (let i = 0; i < 3; i++) g.add(mk(new THREE.TorusGeometry(.1 + i * .05, .01, 6, 24).rotateX(Math.PI / 2), M.steel, 0, .5 + i * .12, 0)); },
+  g => { g.add(mk(new THREE.CylinderGeometry(.03, .05, .7, 12), M.white, 0, .35, 0)); for (let i = 0; i < 3; i++) { const b = mk(new THREE.BoxGeometry(.04, .4, .01), M.white, 0, .85, 0); b.geometry.translate(0, .2, 0); b.rotation.z = i * 2.09; b.position.set(0, .7, .05); g.add(b); } },
+  g => { g.add(mk(new THREE.BoxGeometry(.2, .06, .2), M.black, 0, .35, 0)); for (const [x, z] of [[-.2, -.2], [.2, -.2], [-.2, .2], [.2, .2]]) g.add(mk(new THREE.CylinderGeometry(.1, .1, .01, 20), M.steel, x, .38, z)); },
+  g => { g.add(mk(new THREE.BoxGeometry(.45, .4, .45), M.black, 0, .25, 0), mk(new THREE.BoxGeometry(.15, .15, .15), M.white, 0, .12, 0)); },
+  g => { const r = rng(7); for (let i = 0; i < 12; i++) { const h = .1 + r() * .4; g.add(mk(new THREE.BoxGeometry(.1, h, .1), i % 3 ? M.white : M.steel, (i % 4 - 1.5) * .14, h / 2, (Math.floor(i / 4) - 1) * .14)); } },
+  g => { g.add(mk(new THREE.IcosahedronGeometry(.2, 1), M.steel, 0, .4, 0), mk(new THREE.TorusGeometry(.32, .015, 8, 48), M.white, 0, .4, 0)); }
+];
+function buildBooths() {
+  BOOTHS.forEach(([title, desc, col], i) => {
+    const x = (i % 5 - 2) * 13 - 0, z = i < 5 ? 25 : 11, g = new THREE.Group(); g.position.set(x, 0, z); scene.add(g);
+    box(6, .16, 5, M.dark, 0, .08, 0, g); box(6, 4.5, .25, M.white, 0, 2.4, -2.3, g, true);
+    const sg = sign(title, null, 5, 1.1, { bg: '#0f131a', bg2: '#1a2230', acc: col }); sg.position.set(0, 3.6, -2.16); g.add(sg);
+    box(2.4, 1, 1, M.white, 0, .66, -.3, g, true); box(2.4, .05, 1.05, M.dark, 0, 1.18, -.3, g);
+    const lift = new THREE.Group(); lift.position.set(x, 1.21, z - .3); scene.add(lift); const o = new THREE.Group(); PROD[i](o); o.scale.setScalar(1.3); lift.add(o);
+    if (i === 5) spin.push([o, 1.2]);
+    addExhibit({ title, desc, pos: new THREE.Vector3(x, 0, z), y: 2 }, lift, [lift, g]);
+    rect(x - 3, x + 3, z - 2.5, z - 2); circ(x, z - .3, 1.5);
+  });
+}
+
+/* ============================ 6. LIGHTS (few, cheap) ============================ */
+function spot(x, y, z, tx, ty, tz, I, a) {
+  const s = new THREE.SpotLight(0xfff0e0, I, 0, a, .8, 2); s.position.set(x, y, z); s.target.position.set(tx, ty, tz); scene.add(s, s.target);
+  const h = new THREE.Mesh(new THREE.CylinderGeometry(.15, .2, .35, 16).rotateX(Math.PI / 2), M.dark); h.position.copy(s.position); h.lookAt(tx, ty, tz); scene.add(h);
+}
+function buildLights() {
+  scene.add(new THREE.HemisphereLight(0xe8eefc, 0x6a6f78, 1.5));
+  const sun = new THREE.DirectionalLight(0xfff1de, 2.2); sun.position.set(30, 40, 20); sun.castShadow = true; sun.shadow.mapSize.set(2048, 2048);
+  Object.assign(sun.shadow.camera, { left: -70, right: 70, top: 50, bottom: -50, near: 1, far: 120 }); sun.shadow.bias = -.0004; scene.add(sun);
+}
+
+/* ============================ 7. UI ============================ */
+let current = null, dismissed = null, cardSrc = '', lastNear = null;
+function showCard(ex, src) { current = ex; cardSrc = src; $('ctitle').textContent = ex.title; $('cdesc').textContent = ex.desc; $('card').classList.add('open'); if (renderer.xr.isPresenting) updateXRPanel(ex); }
+function hideCard() { current = null; cardSrc = ''; $('card').classList.remove('open'); xrPanel.visible = false; }
+$('cclose').addEventListener('click', () => { dismissed = current; hideCard(); });
+function toast(m) { const t = $('toast'); t.textContent = m; t.style.display = 'block'; clearTimeout(toast.id); toast.id = setTimeout(() => t.style.display = 'none', 3500); }
+const raycaster = new THREE.Raycaster(), tv = new THREE.Vector3(), tm = new THREE.Matrix4();
+function pickAt(x, y) { raycaster.setFromCamera({ x, y }, camera); const h = raycaster.intersectObjects(pickables, false).find(i => i.object.userData.ex); if (h) showCard(h.object.userData.ex, 'click'); }
+function proximity() {                                   // card within ~4 m of an exhibit
+  camera.getWorldPosition(tv); let best = null, bd = 4;
+  for (const e of exhibits) { const d = Math.hypot(e.pos.x - tv.x, e.pos.z - tv.z); if (d < bd) { bd = d; best = e; } }
+  if (best === lastNear) return; lastNear = best;
+  if (best && best !== dismissed) showCard(best, 'prox'); else if (!best) { dismissed = null; if (cardSrc === 'prox') hideCard(); }
+}
+
+/* ============================ 8. CONTROLS ============================ */
+const keys = {}, vel = new THREE.Vector2(), joy = { x: 0, y: 0 }; let locked = false, started = false;
+function resolve(p, pad = .4) {                          // walls + circle/rect collisions
+  p.x = clamp(p.x, -HX + .8, HX - .8); p.z = clamp(p.z, -HZ + .8, HZ - .8);
+  for (const c of cols) {
+    if (c.r !== undefined) { const dx = p.x - c.x, dz = p.z - c.z, d = Math.hypot(dx, dz), r = c.r + pad; if (d < r) { const k = (r - d) / (d || 1); p.x += dx * k; p.z += dz * k; } }
+    else { const dx = p.x - clamp(p.x, c.x0, c.x1), dz = p.z - clamp(p.z, c.z0, c.z1), d = Math.hypot(dx, dz);
+      if (d < pad) { if (d > 1e-6) { p.x += dx / d * (pad - d); p.z += dz / d * (pad - d); } else { const l = p.x - c.x0, r = c.x1 - p.x, t = p.z - c.z0, b = c.z1 - p.z, m = Math.min(l, r, t, b);
+        if (m === l) p.x = c.x0 - pad; else if (m === r) p.x = c.x1 + pad; else if (m === t) p.z = c.z0 - pad; else p.z = c.z1 + pad; } } }
+  }
+}
+function moveHead(dx, dz) {                              // move the head (camera world pos) with collisions, works in XR and desktop
+  camera.getWorldPosition(tv); const px = tv.x, pz = tv.z; tv.set(px + dx, 0, pz + dz); resolve(tv); dolly.position.x += tv.x - px; dolly.position.z += tv.z - pz;
+}
+function look(dx, dy, s) { dolly.rotation.y -= dx * s; camera.rotation.x = clamp(camera.rotation.x - dy * s, -1.45, 1.45); }
+function resetView() { dolly.position.copy(START); dolly.rotation.set(0, 0, 0); if (!renderer.xr.isPresenting) camera.rotation.set(0, 0, 0); vel.set(0, 0); }
+function updateMove(dt) {
+  const k = c => keys[c] ? 1 : 0, fwd = k('KeyW') + k('ArrowUp') - k('KeyS') - k('ArrowDown') - joy.y, str = k('KeyD') + k('ArrowRight') - k('KeyA') - k('ArrowLeft') + joy.x;
+  const sp = (keys.ShiftLeft || keys.ShiftRight) ? 9 : 3.8, len = Math.hypot(fwd, str) || 1, sc = Math.min(1, len), sy = Math.sin(dolly.rotation.y), cy = Math.cos(dolly.rotation.y);
+  const a = Math.min(1, dt * ((fwd || str) ? 9 : 7));
+  vel.x += (((-sy * fwd + cy * str) / len) * sp * sc - vel.x) * a; vel.y += (((-cy * fwd - sy * str) / len) * sp * sc - vel.y) * a;
+  moveHead(vel.x * dt, vel.y * dt);
+}
+function initControls() {
+  const cv = renderer.domElement;
+  addEventListener('keydown', e => { keys[e.code] = true; if (e.code.startsWith('Arrow')) e.preventDefault(); }); addEventListener('keyup', e => keys[e.code] = false);
+  $('start').addEventListener('click', () => { if (IS_TOUCH) { started = true; $('start').style.display = 'none'; return; } try { const p = cv.requestPointerLock(); if (p && p.catch) p.catch(() => {}); } catch (e) {} });
+  document.addEventListener('pointerlockchange', () => { locked = document.pointerLockElement === cv; $('start').style.display = (locked || renderer.xr.isPresenting) ? 'none' : 'flex'; if (locked) started = true; });
+  document.addEventListener('mousemove', e => { if (locked) look(e.movementX, e.movementY, .0022); });
+  cv.addEventListener('click', () => { if (locked) pickAt(0, 0); });
+  let tp = null;
+  cv.addEventListener('pointerdown', e => { if (e.pointerType === 'touch' && !tp) tp = { id: e.pointerId, x: e.clientX, y: e.clientY, sx: e.clientX, sy: e.clientY, t: performance.now() }; });
+  cv.addEventListener('pointermove', e => { if (tp && e.pointerId === tp.id) { look(e.clientX - tp.x, e.clientY - tp.y, .005); tp.x = e.clientX; tp.y = e.clientY; } });
+  cv.addEventListener('pointerup', e => { if (!tp || e.pointerId !== tp.id) return; if (performance.now() - tp.t < 300 && Math.hypot(e.clientX - tp.sx, e.clientY - tp.sy) < 10) pickAt(e.clientX / innerWidth * 2 - 1, -(e.clientY / innerHeight) * 2 + 1); tp = null; });
+  cv.addEventListener('pointercancel', () => tp = null);
+  const j = $('joy'), kn = $('knob'); let jid = null;
+  const mv = e => { const r = j.getBoundingClientRect(), dx = e.clientX - (r.left + 58), dy = e.clientY - (r.top + 58), l = Math.min(1, Math.hypot(dx, dy) / 46), a = Math.atan2(dy, dx); joy.x = Math.cos(a) * l; joy.y = Math.sin(a) * l; kn.style.transform = `translate(${joy.x * 34}px,${joy.y * 34}px)`; };
+  j.addEventListener('pointerdown', e => { jid = e.pointerId; j.setPointerCapture(jid); mv(e); e.stopPropagation(); });
+  j.addEventListener('pointermove', e => { if (e.pointerId === jid) mv(e); });
+  const up = e => { if (e.pointerId === jid) { jid = null; joy.x = joy.y = 0; kn.style.transform = ''; } }; j.addEventListener('pointerup', up); j.addEventListener('pointercancel', up);
+}
+
+/* ============================ 9. XR ============================ */
+const marker = new THREE.Mesh(new THREE.RingGeometry(.2, .26, 40).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: .9 })); marker.visible = false; scene.add(marker);
+const xrCv = document.createElement('canvas'); xrCv.width = 1100; xrCv.height = 420; const xrTex = new THREE.CanvasTexture(xrCv); xrTex.colorSpace = THREE.SRGBColorSpace;
+const xrPanel = new THREE.Mesh(new THREE.PlaneGeometry(1.1, .42), new THREE.MeshBasicMaterial({ map: xrTex, transparent: true, toneMapped: false })); xrPanel.visible = false; scene.add(xrPanel);
+function wrap(g, text, x, y, mw, lh) { let l = ''; for (const w of text.split(' ')) { const t = l + w + ' '; if (g.measureText(t).width > mw && l) { g.fillText(l, x, y); l = w + ' '; y += lh; } else l = t; } g.fillText(l, x, y); }
+function updateXRPanel(ex) {
+  const g = xrCv.getContext('2d'); g.clearRect(0, 0, 1100, 420); g.fillStyle = 'rgba(18,22,30,.92)'; g.beginPath(); g.roundRect(0, 0, 1100, 420, 36); g.fill();
+  g.fillStyle = '#5aa9ff'; g.fillRect(0, 30, 8, 360); g.fillStyle = '#eceff4'; g.font = '600 54px system-ui,sans-serif'; g.fillText(ex.title, 50, 90, 1000);
+  g.font = '34px system-ui,sans-serif'; g.fillStyle = 'rgba(236,239,244,.9)'; wrap(g, ex.desc, 50, 150, 1000, 46); xrTex.needsUpdate = true;
+  camera.getWorldPosition(tv); const d = new THREE.Vector3(tv.x - ex.pos.x, 0, tv.z - ex.pos.z).normalize();
+  xrPanel.position.set(ex.pos.x + d.x * 1.2, Math.max(.8, ex.y - .9), ex.pos.z + d.z * 1.2); xrPanel.visible = true;
+}
+const ctrls = [];
+function rayFrom(c) { tm.identity().extractRotation(c.matrixWorld); raycaster.ray.origin.setFromMatrixPosition(c.matrixWorld); raycaster.ray.direction.set(0, 0, -1).applyMatrix4(tm); }
+function castXR(c) { rayFrom(c); const he = raycaster.intersectObjects(pickables, false).find(i => i.object.userData.ex), hf = raycaster.intersectObject(floorMesh, false)[0];
+  return { ex: he && (!hf || he.distance < hf.distance) ? he.object.userData.ex : null, floor: hf ? hf.point.clone() : null }; }
+function teleport(p) { resolve(p, .5); camera.getWorldPosition(tv); dolly.position.x += p.x - tv.x; dolly.position.z += p.z - tv.z; }   // moves the head to p (keeps real-world offset)
+function initXRInput() {
+  for (let i = 0; i < 2; i++) {
+    const c = renderer.xr.getController(i); dolly.add(c); ctrls.push(c); c.userData = {};
+    const line = new THREE.Line(new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(), new THREE.Vector3(0, 0, -4)]), new THREE.LineBasicMaterial({ color: 0xd0d6e0, transparent: true, opacity: .5 })); line.visible = false; c.add(line);
+    c.addEventListener('connected', e => { c.userData.tr = e.data.targetRayMode === 'transient-pointer'; c.userData.hover = !c.userData.tr; line.visible = !c.userData.tr; });
+    c.addEventListener('disconnected', () => { c.userData.hover = false; line.visible = false; });
+    c.addEventListener('selectstart', () => { c.userData.hover = true; c.userData.st = castXR(c); });
+    c.addEventListener('select', () => { let r = castXR(c); if (!r.ex && !r.floor) r = c.userData.st || r; if (r.ex) showCard(r.ex, 'click'); else if (r.floor) teleport(r.floor); });
+    c.addEventListener('selectend', () => { if (c.userData.tr) c.userData.hover = false; });
+  }
+  renderer.xr.addEventListener('sessionstart', () => { $('start').style.display = 'none'; renderer.xr.setFoveation?.(1); if (current) updateXRPanel(current); });
+  renderer.xr.addEventListener('sessionend', () => { marker.visible = false; xrPanel.visible = false; camera.position.set(0, EYE, 0); camera.rotation.set(0, 0, 0); if (!IS_TOUCH && !locked) $('start').style.display = 'flex'; });
+}
+async function initXRButton() {
+  try { if (!navigator.xr || !(await navigator.xr.isSessionSupported('immersive-vr'))) return;
+    const b = document.createElement('button'); b.className = 'tb'; b.textContent = 'VR / Məkanda Gir';
+    b.onclick = async () => { try { const s = await navigator.xr.requestSession('immersive-vr', { optionalFeatures: ['local-floor', 'hand-tracking'] }); await renderer.xr.setSession(s); } catch (e) { console.warn(e); } };
+    $('toolbar').appendChild(b); } catch (e) {}
+}
+let snapCool = 0;
+function updateXR(dt) {
+  marker.visible = false;
+  for (const c of ctrls) { if (!c.userData.hover) continue; const r = castXR(c); if (r.floor && !r.ex) { marker.position.set(r.floor.x, .02, r.floor.z); marker.visible = true; } }
+  const s = renderer.xr.getSession(); snapCool -= dt;
+  if (s) for (const src of s.inputSources) {             // thumbstick: left = smooth walk (head-relative), right = 30° snap turn
+    const gp = src.gamepad; if (!gp || gp.axes.length < 2) continue; const a = gp.axes, x = a.length > 3 ? a[2] : a[0], y = a.length > 3 ? a[3] : a[1];
+    if (src.handedness === 'right') { if (Math.abs(x) > .7 && snapCool <= 0) { snapCool = .3; camera.getWorldPosition(tv); const bx = tv.x, bz = tv.z; dolly.rotation.y -= Math.sign(x) * Math.PI / 6; camera.getWorldPosition(tv); dolly.position.x += bx - tv.x; dolly.position.z += bz - tv.z; } }
+    else if (Math.hypot(x, y) > .15) { camera.getWorldDirection(tv); const yaw = Math.atan2(-tv.x, -tv.z), sp = 3.2 * dt, fx = -Math.sin(yaw), fz = -Math.cos(yaw);
+      moveHead((fx * -y + Math.cos(yaw) * x) * sp, (fz * -y - Math.sin(yaw) * x) * sp); }
+  }
+  if (xrPanel.visible) { camera.getWorldPosition(tv); xrPanel.lookAt(tv.x, xrPanel.position.y, tv.z); }
+}
+
+/* ============================ 10. MODEL LOADING ============================ */
+function disposeTree(o) { o.traverse(n => { if (!n.isMesh) return; n.geometry?.dispose(); (Array.isArray(n.material) ? n.material : [n.material]).forEach(m => { for (const k in m) if (m[k]?.isTexture) m[k].dispose(); m.dispose(); }); }); }
+let modelRoot = null, stand, holderEx;
+function buildStand() {                                  // showcase stand in front of the LED wall, target for the user model
+  const g = new THREE.Group(); g.position.set(0, 0, -14); scene.add(g);
+  box(3.2, .2, 3.2, M.dark, 0, .1, 0, g, true); box(2.4, .9, 2.4, M.white, 0, .65, 0, g, true); box(2.5, .04, 2.5, M.led, 0, 1.12, 0, g);
+  const lift = new THREE.Group(); lift.position.set(0, 1.14, -14); scene.add(lift); stand = lift;
+  const p = new THREE.Group(); p.add(mk(new THREE.TorusKnotGeometry(.4, .12, 160, 16), M.titan, 0, .8, 0)); lift.add(p); lift.userData.ph = p;
+  holderEx = { title: 'Mərkəzi Sərgi Stendi', desc: 'Bu stend üçün öz 3D modelinizi (.glb/.gltf) yükləyə bilərsiniz. Model avtomatik olaraq 1,4 m ölçüsünə uyğunlaşdırılır.', pos: new THREE.Vector3(0, 0, -14), y: 2 };
+  addExhibit(holderEx, lift, [lift, g]); circ(0, -14, 1.9); spot(3, 13, -9, 0, 1.6, -14, 800, .4);
+}
+function loadModel(file) {
+  let url; try { url = URL.createObjectURL(file); } catch (e) { toast('Fayl oxunmadı'); return; }
+  try { new GLTFLoader().load(url, gltf => {
+    URL.revokeObjectURL(url);
+    if (modelRoot) { stand.remove(modelRoot); disposeTree(modelRoot); for (let i = pickables.length - 1; i >= 0; i--) if (pickables[i].userData.isModel) pickables.splice(i, 1); }
+    const root = gltf.scene; modelRoot = root; let b = new THREE.Box3().setFromObject(root), s = new THREE.Vector3(); b.getSize(s);
+    root.scale.setScalar(1.4 / (Math.max(s.x, s.y, s.z) || 1)); b = new THREE.Box3().setFromObject(root); const c = b.getCenter(new THREE.Vector3()); root.position.set(-c.x, -b.min.y, -c.z);
+    root.traverse(o => { if (o.isMesh) { o.castShadow = o.receiveShadow = true; o.userData.ex = holderEx; o.userData.isModel = true; pickables.push(o); (Array.isArray(o.material) ? o.material : [o.material]).forEach(m => { if ('envMapIntensity' in m) m.envMapIntensity = .6; }); } });
+    stand.add(root); stand.userData.ph.visible = false; holderEx.title = 'Yüklənmiş model: ' + file.name; holderEx.desc = 'Model mərkəzi stendə yerləşdirildi və 1,4 m ölçüsünə uyğunlaşdırıldı.'; showCard(holderEx, 'click'); renderer.shadowMap.needsUpdate = true;
+  }, undefined, err => { URL.revokeObjectURL(url); console.warn(err); toast('Model yüklənmədi. Faylın .glb/.gltf olduğunu yoxlayın.'); }); } catch (e) { console.warn(e); toast('Model yüklənmədi'); }
+}
+
+/* ============================ 11. LOOP ============================ */
+const clock = new THREE.Clock(); let ledT = 0;
+function frame() {
+  const dt = Math.min(clock.getDelta(), .05), xr = renderer.xr.isPresenting;
+  if (!xr && (locked || started)) updateMove(dt);
+  for (const [o, v] of spin) o.rotation.y += v * dt;
+  for (const e of exhibits) { e.t = e === current ? 1.03 : 1; e.s += (e.t - e.s) * Math.min(1, dt * 10); e.lift.scale.setScalar(e.s); }
+  ledT += dt; if (ledT > .12) { drawLED(performance.now() / 1000); ledT = 0; }
+  proximity(); if (xr) updateXR(dt);
+  renderer.render(scene, camera);
+}
+
+/* ============================ 12. BOOT ============================ */
+addEventListener('resize', () => { camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix(); if (!renderer.xr.isPresenting) renderer.setSize(innerWidth, innerHeight); });
+$('btnModel').addEventListener('click', () => $('file').click());
+$('file').addEventListener('change', e => { const f = e.target.files[0]; if (f) loadModel(f); e.target.value = ''; });
+$('btnReset').addEventListener('click', resetView);
+requestAnimationFrame(() => setTimeout(() => {
+  try { buildHall(); buildLights(); buildStand(); buildTesla(); buildMobile(); buildBooths(); initControls(); initXRInput(); initXRButton();
+    resetView(); renderer.shadowMap.needsUpdate = true; $('loading').style.display = 'none'; $('start').style.display = 'flex'; renderer.setAnimationLoop(frame);
+  } catch (e) { console.error(e); $('loading').querySelector('.panel').textContent = 'Zalı yükləmək mümkün olmadı'; }
+}, 30));
+</script>
+</body>
+</html>
